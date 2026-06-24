@@ -1,0 +1,8 @@
+{
+  "name": "Panacea Attendance Admin",
+  "description": "প্যানাসিয়া এডুকেয়ার হোম স্কুল অ্যাডমিন প্যানেল - QR কোড ভিত্তিক স্বয়ংক্রিয় হাজিরা ব্যবস্থা, দৈনিক ও মাসিক এনসিটিবি রিপোর্ট এবং বাল্ক এসএমএস সার্ভিস।",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
