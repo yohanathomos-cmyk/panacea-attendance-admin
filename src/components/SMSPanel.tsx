@@ -13,7 +13,10 @@ import {
   CheckCircle, 
   Play, 
   Loader2,
-  FileText
+  FileText,
+  Sparkles,
+  Copy,
+  RotateCcw
 } from 'lucide-react';
 import { Student, AttendanceRecord, SMSLog, SchoolSettings } from '../types';
 
@@ -45,6 +48,53 @@ export default function SMSPanel({
     currentIndex: number;
     total: number;
   } | null>(null);
+
+  // --- AI Writing Assistant States & Handlers ---
+  const [showAiAssistant, setShowAiAssistant] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiTone, setAiTone] = useState<'professional' | 'friendly' | 'urgent'>('professional');
+  const [aiFormat, setAiFormat] = useState<'notice' | 'sms'>('notice');
+  const [aiDraft, setAiDraft] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+
+  const handleGenerateNoticeWithAI = async () => {
+    if (!aiPrompt.trim()) {
+      setAiError('অনুগ্রহ করে নোটিশের টপিক বা ধারণাটি লিখুন!');
+      return;
+    }
+
+    setAiLoading(true);
+    setAiError('');
+    setAiDraft('');
+
+    try {
+      const res = await fetch('/api/gemini/generate-notice', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          prompt: aiPrompt,
+          tone: aiTone,
+          format: aiFormat,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'AI বার্তা জেনারেট করতে ব্যর্থ হয়েছে।');
+      }
+
+      const data = await res.json();
+      setAiDraft(data.text);
+    } catch (err: any) {
+      console.error('AI notice generation error:', err);
+      setAiError(err.message || 'নেটওয়ার্ক বা API সংযোগে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   // Identify today's absent students
   const absentStudents = useMemo(() => {
@@ -295,7 +345,144 @@ export default function SMSPanel({
             </div>
 
             <div>
-              <label className="text-xs font-bold text-gray-500 block mb-1.5 font-sans">নোটিশ বার্তা (বাংলা টাইপিং)</label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-xs font-bold text-gray-500 block font-sans">নোটিশ বার্তা (বাংলা টাইপিং)</label>
+                <button
+                  type="button"
+                  onClick={() => setShowAiAssistant(!showAiAssistant)}
+                  className="cursor-pointer text-[10px] font-extrabold text-purple-700 bg-purple-50 hover:bg-purple-100 px-3 py-1 rounded-xl flex items-center gap-1 transition"
+                  id="toggle-ai-writer-btn"
+                >
+                  <Sparkles size={11} className="text-purple-600" />
+                  <span>{showAiAssistant ? 'AI অ্যাসিস্ট্যান্ট বন্ধ করুন' : '🤖 AI দিয়ে নোটিশ লিখুন'}</span>
+                </button>
+              </div>
+
+              {/* Collapsible AI Notice Drafting Assistant */}
+              {showAiAssistant && (
+                <div className="mb-4 bg-purple-50/40 border border-purple-200/40 p-4 rounded-2xl space-y-3.5 shadow-3xs" id="ai-notice-generator-panel">
+                  <div className="flex items-center gap-1.5 pb-2 border-b border-purple-100/50">
+                    <span className="p-1.5 bg-purple-100 text-purple-700 rounded-lg"><Sparkles size={13} /></span>
+                    <div>
+                      <h4 className="text-[11px] font-black text-purple-950">প্যানাসিয়া AI নোটিশ ও বার্তা লেখক</h4>
+                      <p className="text-[9px] text-purple-500 font-sans mt-0.5">গুগল জেমিনি (Gemini AI) দ্বারা চালিত স্বয়ংক্রিয় ড্রাফটার</p>
+                    </div>
+                  </div>
+
+                  {/* Smart suggestion chips */}
+                  <div className="space-y-1">
+                    <span className="text-[9px] font-bold text-purple-600 font-sans block">পছন্দের কুইক টেমপ্লেট আইডিয়া:</span>
+                    <div className="flex flex-wrap gap-1.5" id="ai-quick-templates">
+                      {[
+                        'ঈদ উপলক্ষে ৩ দিনের স্কুল বন্ধের নোটিশ',
+                        'বার্ষিক পরীক্ষার সময়সূচী প্রকাশ ও প্রস্তুতি',
+                        'অভিভাবকদের নিয়মিত উপস্থিতির অনুরোধ',
+                        'বৃষ্টির কারণে কালকের ক্লাস স্থগিত থাকার ঘোষণা'
+                      ].map((item) => (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => setAiPrompt(item)}
+                          className="cursor-pointer text-[9px] bg-white border border-purple-100 hover:border-purple-300 text-purple-700 font-semibold px-2 py-0.5 rounded"
+                        >
+                          {item}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* AI prompts and configs */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[9px] font-extrabold text-purple-850 block mb-1 font-sans">ভাষার ধরন (Tone)</label>
+                      <select
+                        value={aiTone}
+                        onChange={(e) => setAiTone(e.target.value as any)}
+                        className="w-full bg-white border border-purple-100 text-[11px] text-purple-900 rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-purple-300 focus:outline-none font-sans"
+                      >
+                        <option value="professional">অফিসিয়াল ও মার্জিত (Official)</option>
+                        <option value="friendly">উষ্ণ ও বন্ধুত্বপূর্ণ (Friendly)</option>
+                        <option value="urgent">জরুরি ও অনুরোধমূলক (Urgent)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="text-[9px] font-extrabold text-purple-850 block mb-1 font-sans">বার্তার ফরম্যাট</label>
+                      <select
+                        value={aiFormat}
+                        onChange={(e) => setAiFormat(e.target.value as any)}
+                        className="w-full bg-white border border-purple-100 text-[11px] text-purple-900 rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-purple-300 focus:outline-none font-sans"
+                      >
+                        <option value="notice">বিস্তারিত নোটিশ (Formal Notice)</option>
+                        <option value="sms">সংক্ষিপ্ত SMS (Short SMS)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[9px] font-extrabold text-purple-850 block mb-1 font-sans">কি ধরনের নোটিশ চান? (Prompt বা মূল ধারণা)</label>
+                    <textarea
+                      rows={2}
+                      value={aiPrompt}
+                      onChange={(e) => setAiPrompt(e.target.value)}
+                      placeholder="যেমন: আগামী রবিবার স্কুল অভিভাবক সভা হবে দুপুর ২ টায়..."
+                      className="w-full bg-white border border-purple-100 rounded-xl p-2.5 text-[11px] focus:ring-1 focus:ring-purple-300 focus:outline-none text-purple-900 placeholder-purple-300 font-sans"
+                    />
+                  </div>
+
+                  {aiError && (
+                    <p className="text-[10px] text-rose-600 bg-rose-50 border border-rose-100 p-2 rounded-lg font-sans">
+                      {aiError}
+                    </p>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleGenerateNoticeWithAI}
+                    disabled={aiLoading}
+                    className="cursor-pointer w-full bg-purple-600 hover:bg-purple-700 disabled:bg-purple-400 text-white font-bold text-[11px] py-2 rounded-xl flex items-center justify-center gap-1.5 transition shadow-3xs"
+                    id="ai-generate-submit-btn"
+                  >
+                    {aiLoading ? (
+                      <>
+                        <Loader2 size={12} className="animate-spin" />
+                        <span>AI দিয়ে খসড়া নোটিশ তৈরি হচ্ছে...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles size={12} />
+                        <span>AI দিয়ে নোটিশ খসড়া করুন</span>
+                      </>
+                    )}
+                  </button>
+
+                  {/* Result output drafting area */}
+                  {aiDraft && (
+                    <div className="bg-white border border-purple-200/60 rounded-xl p-3 space-y-2" id="ai-notice-draft-preview">
+                      <div className="flex items-center justify-between pb-1 border-b border-purple-50">
+                        <span className="text-[9px] font-bold text-purple-700 tracking-wider">🤖 AI খসড়া প্রিভিউ:</span>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGeneralNoticeText(aiDraft);
+                              setShowAiAssistant(false);
+                            }}
+                            className="cursor-pointer text-[9px] bg-emerald-50 text-emerald-700 hover:bg-emerald-100/70 border border-emerald-100 px-2.5 py-0.5 rounded font-bold flex items-center gap-1 transition"
+                          >
+                            <CheckCircle size={10} />
+                            <span>নোটিশে যুক্ত করুন</span>
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[11px] font-sans text-gray-700 whitespace-pre-wrap leading-relaxed">
+                        {aiDraft}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <textarea
                 rows={3}
                 required
