@@ -98,6 +98,16 @@ export default function Settings({
   const [importStatus, setImportStatus] = useState<'idle' | 'loading' | 'success' | 'failed'>('idle');
   const [importMsg, setImportMsg] = useState('');
 
+  // --- Google Apps Script Webhook Sync States ---
+  const [activeSyncTab, setActiveSyncTab] = useState<'oauth' | 'script'>('script'); // Default to Apps Script
+  const [googleScriptUrl, setGoogleScriptUrl] = useState(() => {
+    return localStorage.getItem('panacea_google_script_url') || '';
+  });
+  const [scriptSyncStatus, setScriptSyncStatus] = useState<'idle' | 'loading' | 'success' | 'failed'>('idle');
+  const [scriptSyncMsg, setScriptSyncMsg] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [showAppsScriptGuide, setShowAppsScriptGuide] = useState(false);
+
   // Track Google OAuth Status
   useEffect(() => {
     const unsubscribe = initGoogleAuth(
@@ -473,6 +483,180 @@ export default function Settings({
     }
   };
 
+  // --- Google Apps Script (Webhook) Sync handlers ---
+  const googleAppsScriptCode = `/**
+ * 🏫 প্যানাসিয়া এডুকেয়ার হোম স্কুল - গুগল শিট স্ক্রিপ্ট (Google Apps Script)
+ * এই স্ক্রিপ্টটি আপনার গুগল স্প্রেডশীটে সংযুক্ত করুন এবং "Web App" হিসেবে পাবলিশ করুন।
+ */
+
+function doPost(e) {
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    var type = payload.type || "attendance";
+    var records = payload.records || [];
+    
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheetName = "";
+    var headers = [];
+    
+    if (type === "students") {
+      sheetName = "Students";
+      headers = ["শিক্ষার্থী আইডি", "নাম (বাংলা)", "নাম (English)", "শ্রেণি", "রোল", "মোবাইল নম্বর", "নিবন্ধন তারিখ"];
+    } else if (type === "teachers") {
+      sheetName = "Teachers";
+      headers = ["শিক্ষক আইডি", "নাম", "পদবী", "মোবাইল", "প্রবেশের সময়", "নিবন্ধন তারিখ"];
+    } else if (type === "attendance") {
+      sheetName = "Attendance";
+      headers = ["তারিখ", "আইডি নম্বর", "শ্রেণি/দায়িত্ব", "রোল", "নাম", "সময়", "স্ট্যাটাস", "নিবন্ধন পদ্ধতি"];
+    } else if (type === "finances") {
+      sheetName = "Finances";
+      headers = ["তারিখ", "আইডি নম্বর", "নাম", "লেনদেনের প্রকার", "বিবরণ", "টাকা", "স্ট্যাটাস"];
+    } else {
+      sheetName = "GeneralSync";
+      headers = ["তারিখ", "বিবরণ"];
+    }
+    
+    var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      sheet = ss.insertSheet(sheetName);
+    }
+    
+    // Create header row if empty
+    if (sheet.getLastRow() === 0) {
+      sheet.appendRow(headers);
+    }
+    
+    // Clear old data for students/teachers to keep it fresh
+    if (type === "students" || type === "teachers") {
+      sheet.clearContents();
+      sheet.appendRow(headers);
+    }
+    
+    // Insert records
+    for (var i = 0; i < records.length; i++) {
+      var r = records[i];
+      var row = [];
+      if (type === "students") {
+        row = [r.id, r.nameBn, r.nameEn, r.studentClass, r.roll, r.mobile, r.createdAt];
+      } else if (type === "teachers") {
+        row = [r.id, r.name, r.designation, r.mobile, r.shiftInTime, r.createdAt];
+      } else if (type === "attendance") {
+        row = [r.date, r.userId, r.studentClass || "শিক্ষক", r.roll || "--", r.nameBn, r.timestamp, r.status, r.method];
+      } else if (type === "finances") {
+        row = [r.date, r.studentId || r.teacherId, r.name, r.type, r.details, r.amount, r.status || "Paid"];
+      }
+      sheet.appendRow(row);
+    }
+    
+    return ContentService.createTextOutput(JSON.stringify({ 
+      "status": "success", 
+      "message": records.length + " টি রেকর্ড '" + sheetName + "' ট্যাবে সফলভাবে সংরক্ষিত হয়েছে!" 
+    })).setMimeType(ContentService.MimeType.JSON);
+    
+  } catch (error) {
+    return ContentService.createTextOutput(JSON.stringify({ 
+      "status": "error", 
+      "message": error.toString() 
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+}`;
+
+  const syncWithGoogleScript = async (type: 'students' | 'teachers' | 'attendance' | 'finances') => {
+    if (!googleScriptUrl) {
+      alert('অনুগ্রহ করে প্রথমে আপনার গুগল অ্যাপস স্ক্রিপ্ট (Google Apps Script) ওয়েব অ্যাপ URL টি দিন!');
+      return;
+    }
+    
+    setScriptSyncStatus('loading');
+    setScriptSyncMsg(`গুগল স্ক্রিপ্ট ওয়েব-হুকে ডেটা প্রেরণ করা হচ্ছে (${type === 'students' ? 'শিক্ষার্থী তালিকা' : type === 'teachers' ? 'শিক্ষক তালিকা' : type === 'attendance' ? 'হাজিরা রেকর্ড' : 'আর্থিক হিসাব'})...`);
+    
+    try {
+      let records: any[] = [];
+      if (type === 'students') {
+        records = students.map(s => ({
+          id: s.studentId,
+          nameBn: s.nameBn,
+          nameEn: s.nameEn,
+          studentClass: s.studentClass,
+          roll: s.roll,
+          mobile: s.guardianPhone,
+          createdAt: s.createdAt
+        }));
+      } else if (type === 'teachers') {
+        records = teachers.map(t => ({
+          id: t.teacherId,
+          name: t.nameBn,
+          designation: t.designation,
+          mobile: t.phone,
+          shiftInTime: t.shiftInTime,
+          createdAt: t.createdAt
+        }));
+      } else if (type === 'attendance') {
+        records = attendanceRecords.map(r => ({
+          date: r.date,
+          userId: r.userId,
+          studentClass: r.studentClass,
+          roll: r.roll,
+          nameBn: r.nameBn,
+          timestamp: r.timestamp,
+          status: r.status,
+          method: r.method
+        }));
+      } else if (type === 'finances') {
+        const fees = studentFees.map(f => ({
+          date: f.paymentDate || '--',
+          studentId: f.studentId,
+          name: f.studentNameBn,
+          type: 'ফি কালেকশন',
+          details: `${f.feeType} (${f.month})`,
+          amount: f.paidAmount,
+          status: f.status
+        }));
+        const salaries = teacherSalaries.map(s => ({
+          date: s.paymentDate || '--',
+          teacherId: s.teacherId,
+          name: s.teacherNameBn,
+          type: 'শিক্ষক বেতন',
+          details: `বেতন (${s.month} ${s.year})`,
+          amount: s.paidAmount,
+          status: s.status
+        }));
+        records = [...fees, ...salaries];
+      }
+
+      await fetch(googleScriptUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          type,
+          records
+        })
+      });
+
+      // Under no-cors, request is opaque, so success is presumed if it resolves
+      setScriptSyncStatus('success');
+      setScriptSyncMsg(`অভিনন্দন! ${type === 'students' ? 'শিক্ষার্থী তালিকা' : type === 'teachers' ? 'শিক্ষক তালিকা' : type === 'attendance' ? 'হাজিরা রেকর্ড' : 'আর্থিক হিসাব'} গুগল শিট স্ক্রিপ্টে প্রেরণ সম্পন্ন হয়েছে! (দ্রষ্টব্য: শিটটি ওপেন করে ডেটা চেক করুন)`);
+    } catch (err: any) {
+      console.error('Google script sync error:', err);
+      setScriptSyncStatus('failed');
+      setScriptSyncMsg(`স্ক্রিপ্ট সংযোগ ব্যর্থ: ${err.message || 'নেটওয়ার্ক বা ওরিজিন অনুমতি সমস্যা।'}`);
+    }
+  };
+
+  const handleSaveScriptUrl = (url: string) => {
+    setGoogleScriptUrl(url);
+    localStorage.setItem('panacea_google_script_url', url);
+  };
+
+  const handleCopyScriptCode = () => {
+    navigator.clipboard.writeText(googleAppsScriptCode);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   // Forms saving
   const handleSaveSettingsSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -729,184 +913,180 @@ export default function Settings({
 
       </div>
 
-      {/* Right panel: Direct Google Sheets Integration Dashboard */}
-      <div className="lg:col-span-5 space-y-6" id="google-sheets-direct-integration-dashboard">
+      {/* Right panel: Google Integrations Dashboard (Dual Options: Webhook or OAuth) */}
+      <div className="lg:col-span-5 space-y-5" id="google-integrations-dashboard">
         
-        {gNeedsAuth ? (
-          /* Google Authentication request card */
-          <div className="bg-white border border-gray-100 rounded-3xl p-6 shadow-xs text-center space-y-5" id="google-sheets-auth-card">
-            <div className="mx-auto w-14 h-14 bg-emerald-50 rounded-full flex items-center justify-center text-emerald-600">
-              <FileSpreadsheet size={28} />
-            </div>
-            <div className="space-y-1.5">
-              <h3 className="text-base font-extrabold text-gray-800">গুগল স্প্রেডশীট (Google Sheet) সরাসরি ইন্টিগ্রেশন</h3>
-              <p className="text-xs text-gray-400 max-w-sm mx-auto leading-relaxed">
-                আপনার স্কুলের সমস্ত শিক্ষার্থী, শিক্ষক, আর্থিক লেনদেন এবং হাজিরা ডায়েরি সরাসরি আপনার গুগল ড্রাইভে সিঙ্ক করুন এবং গুগল শিট থেকে সরাসরি শিক্ষার্থী ইমপোর্ট করুন।
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={handleGoogleLogin}
-              disabled={gIsLoggingIn}
-              className="cursor-pointer mx-auto flex items-center justify-center gap-3 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-bold text-xs py-3 px-6 rounded-xl shadow-xs transition"
-              id="google-login-btn"
-            >
-              <svg className="w-4 h-4" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v3.92h6.61c-.29 1.53-1.15 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.65-5.17 3.65-8.58z"/>
-                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.11 0-5.74-2.11-6.68-4.96H1.21v3.15C3.18 21.88 7.31 24 12 24z"/>
-                <path fill="#FBBC05" d="M5.32 14.24A7.16 7.16 0 0 1 4.9 12c0-.79.13-1.57.42-2.24V6.61H1.21A11.94 11.94 0 0 0 0 12c0 1.92.45 3.74 1.21 5.39l4.11-3.15z"/>
-                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.18 2.12 1.21 5.39l4.11 3.15c.94-2.85 3.57-4.96 6.68-4.96z"/>
-              </svg>
-              <span>{gIsLoggingIn ? 'লগইন হচ্ছে...' : 'গুগল অ্যাকাউন্ট দিয়ে সাইন-ইন করুন'}</span>
-            </button>
-          </div>
-        ) : (
-          /* Logged-in controller panel */
-          <div className="bg-white border border-gray-100 rounded-3xl p-6 shadow-xs space-y-5" id="google-sheets-dashboard-card">
-            
-            {/* User profile header */}
-            <div className="flex items-center justify-between pb-3 border-b border-gray-50" id="google-user-profile">
-              <div className="flex items-center gap-3">
-                {gUser?.photoURL ? (
-                  <img 
-                    src={gUser.photoURL} 
-                    alt="Profile" 
-                    className="w-10 h-10 rounded-full border border-gray-100" 
-                    referrerPolicy="no-referrer" 
-                  />
-                ) : (
-                  <span className="w-10 h-10 bg-emerald-100 text-emerald-800 rounded-full flex items-center justify-center font-bold text-xs uppercase font-sans">
-                    {gUser?.displayName?.slice(0, 2) || 'GU'}
-                  </span>
-                )}
-                <div>
-                  <h4 className="text-xs font-extrabold text-gray-800 leading-none">{gUser?.displayName || 'গুগল ইউজার'}</h4>
-                  <p className="text-[10px] text-gray-400 font-sans mt-1">{gUser?.email}</p>
-                </div>
+        {/* Tab Switcher */}
+        <div className="bg-slate-100/85 p-1 rounded-2xl flex gap-1 border border-slate-200/30">
+          <button
+            type="button"
+            onClick={() => setActiveSyncTab('script')}
+            className={`flex-1 text-center font-extrabold text-[11px] py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1 ${
+              activeSyncTab === 'script' 
+                ? 'bg-white text-slate-900 shadow-3xs' 
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <span>🤖 গুগল স্ক্রিপ্ট (ওয়েব-হুক)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSyncTab('oauth')}
+            className={`flex-1 text-center font-extrabold text-[11px] py-2 rounded-xl transition cursor-pointer flex items-center justify-center gap-1 ${
+              activeSyncTab === 'oauth' 
+                ? 'bg-white text-slate-900 shadow-3xs' 
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <span>🔗 সরাসরি সিঙ্ক (OAuth)</span>
+          </button>
+        </div>
+
+        {activeSyncTab === 'script' ? (
+          /* Google Apps Script Integration Section */
+          <div className="bg-white border border-gray-100 rounded-3xl p-6 shadow-xs space-y-5" id="google-script-webhook-panel">
+            <div className="flex items-center gap-3 pb-3 border-b border-gray-50">
+              <div className="w-9 h-9 bg-purple-50 text-purple-600 rounded-xl flex items-center justify-center shrink-0">
+                <FileCode size={18} />
               </div>
+              <div>
+                <h3 className="text-xs font-black text-gray-800">গুগল অ্যাপস স্ক্রিপ্ট ওয়েব-হুক সিঙ্ক</h3>
+                <p className="text-[10px] text-gray-400 mt-0.5">গুগল শিটের সাথে ফ্লেক্সিবল ডেটা আদান-প্রদান</p>
+              </div>
+            </div>
+
+            {/* Quick guide toggle */}
+            <div className="bg-purple-50/40 border border-purple-100/50 rounded-2xl p-4 space-y-2.5">
               <button
                 type="button"
-                onClick={handleGoogleLogout}
-                className="cursor-pointer text-[10px] font-bold text-rose-500 hover:text-rose-600 bg-rose-50 hover:bg-rose-100/70 py-1.5 px-3 rounded-lg flex items-center gap-1 transition"
+                onClick={() => setShowAppsScriptGuide(!showAppsScriptGuide)}
+                className="cursor-pointer text-xs font-bold text-purple-800 hover:underline flex items-center gap-1 w-full text-left justify-between"
               >
-                <LogOut size={12} />
-                <span>সাইন আউট</span>
+                <span>📖 গুগল অ্যাপস স্ক্রিপ্ট কিভাবে সেটআপ করবেন? (গাইড)</span>
+                <span className="text-[10px] bg-purple-100 px-2 py-0.5 rounded">{showAppsScriptGuide ? 'বন্ধ করুন' : 'দেখুন'}</span>
               </button>
+
+              {showAppsScriptGuide && (
+                <div className="text-[11px] text-purple-950 space-y-2 pt-1.5 border-t border-purple-100/50 leading-relaxed font-sans">
+                  <p>১. আপনার গুগল স্প্রেডশীট (Google Sheet) ফাইলটি খুলুন।</p>
+                  <p>২. উপরের মেনুবার থেকে <strong>Extensions &gt; Apps Script</strong> এ ক্লিক করুন।</p>
+                  <p>৩. এডিটর উইন্ডোর আগের সব কোড ডিলিট করে নিচের কোডটি কপি করে পেস্ট করুন।</p>
+                  <p>৪. কোড সেভ করে ডানদিকের কোণায় <strong>Deploy &gt; New deployment</strong> এ যান।</p>
+                  <p>৫. Gear icon (configuration) থেকে <strong>Web app</strong> সিলেক্ট করুন।</p>
+                  <p>৬. Description এ 'Panacea Sync' লিখুন, Execute as এ <strong>'Me (আপনার ইমেইল)'</strong> এবং Who has access এ অবশ্যই <strong>'Anyone'</strong> সিলেক্ট করবেন।</p>
+                  <p>৭. <strong>Deploy</strong> এ ক্লিক করুন এবং গুগল একাউন্টের অনুমতি দিন (Authorize)।</p>
+                  <p>৮. জেনারেট হওয়া <strong>Web app URL</strong> টি কপি করে নিচের বক্সে দিন এবং সিঙ্ক করুন!</p>
+                </div>
+              )}
             </div>
 
-            {/* Spreadsheet config */}
-            <div className="space-y-3" id="google-sheets-spreadsheet-config">
+            {/* Apps Script code box */}
+            <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] font-extrabold text-slate-500 block">সংযুক্ত গুগল স্প্রেডশীট আইডি (Spreadsheet ID)</label>
-                {spreadsheetUrl && (
-                  <a
-                    href={spreadsheetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[10px] font-bold text-emerald-600 hover:underline flex items-center gap-0.5"
-                  >
-                    <Link2 size={10} />
-                    <span>স্প্রেডশীট ফাইল খুলুন</span>
-                  </a>
-                )}
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={spreadsheetId}
-                  onChange={(e) => handleSaveSpreadsheetId(e.target.value)}
-                  placeholder="গুগল স্প্রেডশীট আইডি দিন বা নতুন তৈরি করুন..."
-                  className="flex-1 border border-gray-200 rounded-xl px-3 py-2 text-xs focus:ring-emerald-500 focus:outline-none focus:ring-1 font-sans"
-                />
+                <span className="text-[10px] font-extrabold text-slate-500 tracking-wider uppercase">গুগল স্ক্রিপ্ট কোড (Apps Script Code)</span>
                 <button
                   type="button"
-                  onClick={handleCreateSpreadsheet}
-                  disabled={sheetSyncStatus === 'loading'}
-                  className="cursor-pointer bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5 transition shrink-0"
-                  title="নতুন স্প্রেডশীট তৈরি করুন"
+                  onClick={handleCopyScriptCode}
+                  className="cursor-pointer text-[10px] font-bold text-purple-700 bg-purple-50 hover:bg-purple-100 px-2.5 py-1 rounded-lg flex items-center gap-1 transition"
                 >
-                  <PlusCircle size={14} className="text-slate-600" />
-                  <span className="hidden sm:inline">নতুন তৈরি</span>
+                  <Copy size={11} />
+                  <span>{copied ? 'কপি হয়েছে!' : 'কোড কপি করুন'}</span>
                 </button>
+              </div>
+              <div className="relative">
+                <pre className="text-[9px] bg-slate-900 text-slate-100 rounded-2xl p-3.5 max-h-36 overflow-y-auto font-mono whitespace-pre leading-relaxed scrollbar-thin">
+                  {googleAppsScriptCode}
+                </pre>
               </div>
             </div>
 
-            {/* Sync control panels */}
-            <div className="space-y-3 pt-1" id="google-sheets-export-controls">
-              <span className="text-[10px] font-extrabold text-slate-500 block tracking-wider uppercase">রপ্তানি ও রিয়েল-টাইম সিঙ্ক সেন্টার</span>
+            {/* Script Web App URL input */}
+            <div className="space-y-2 pt-1">
+              <label className="text-[11px] font-extrabold text-slate-500 block font-sans">গুগল ওয়েব অ্যাপ URL (Google Web App URL)</label>
+              <input
+                type="url"
+                value={googleScriptUrl}
+                onChange={(e) => handleSaveScriptUrl(e.target.value)}
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-xs focus:ring-purple-500 focus:outline-none focus:ring-1 font-sans placeholder-gray-300"
+              />
+            </div>
+
+            {/* Webhook export triggers */}
+            <div className="space-y-3 pt-1">
+              <span className="text-[10px] font-extrabold text-slate-500 block tracking-wider uppercase">অন-ডিমান্ড ওয়েব-হুক সিঙ্ক</span>
               
-              {!spreadsheetId ? (
+              {!googleScriptUrl ? (
                 <p className="text-[11px] text-amber-600 bg-amber-50 border border-amber-100 p-3 rounded-xl leading-relaxed">
-                  * রিয়েল-টাইম ব্যাকআপ বা সিঙ্ক চালু করতে গুগল স্প্রেডশীট আইডি যোগ করুন অথবা <strong>"নতুন তৈরি"</strong> বাটনে ক্লিক করুন।
+                  * সিঙ্ক কন্ট্রোল সক্রিয় করতে উপরে আপনার গুগল ওয়েব অ্যাপ (Web App) URL টি পেস্ট করুন।
                 </p>
               ) : (
                 <div className="grid grid-cols-2 gap-2.5">
                   {/* Sync students */}
                   <button
                     type="button"
-                    onClick={exportStudentsToSheet}
-                    disabled={sheetSyncStatus === 'loading'}
-                    className="cursor-pointer bg-slate-50 hover:bg-slate-100/80 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
+                    onClick={() => syncWithGoogleScript('students')}
+                    disabled={scriptSyncStatus === 'loading'}
+                    className="cursor-pointer bg-slate-50 hover:bg-purple-50/30 hover:border-purple-200/50 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between w-full">
                       <span className="p-1.5 bg-emerald-50 text-emerald-600 rounded-lg"><UserCheck size={14} /></span>
-                      <span className="text-[9px] font-sans text-gray-400">Total: {students.length}</span>
+                      <span className="text-[9px] font-sans text-gray-400">Students: {students.length}</span>
                     </div>
                     <div>
-                      <h5 className="text-[11px] font-bold text-slate-700 leading-tight">শিক্ষার্থী তালিকা সিঙ্ক</h5>
-                      <p className="text-[9px] text-gray-400 mt-0.5">Students Sheet</p>
+                      <h5 className="text-[11px] font-black text-slate-700 leading-tight">শিক্ষার্থী তালিকা সিঙ্ক</h5>
+                      <p className="text-[9px] text-gray-400 mt-0.5 font-sans">Students Sheet</p>
                     </div>
                   </button>
 
                   {/* Sync teachers */}
                   <button
                     type="button"
-                    onClick={exportTeachersToSheet}
-                    disabled={sheetSyncStatus === 'loading'}
-                    className="cursor-pointer bg-slate-50 hover:bg-slate-100/80 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
+                    onClick={() => syncWithGoogleScript('teachers')}
+                    disabled={scriptSyncStatus === 'loading'}
+                    className="cursor-pointer bg-slate-50 hover:bg-purple-50/30 hover:border-purple-200/50 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between w-full">
                       <span className="p-1.5 bg-blue-50 text-blue-600 rounded-lg"><UserX size={14} /></span>
-                      <span className="text-[9px] font-sans text-gray-400">Total: {teachers.length}</span>
+                      <span className="text-[9px] font-sans text-gray-400">Teachers: {teachers.length}</span>
                     </div>
                     <div>
-                      <h5 className="text-[11px] font-bold text-slate-700 leading-tight">শিক্ষক তালিকা সিঙ্ক</h5>
-                      <p className="text-[9px] text-gray-400 mt-0.5">Teachers Sheet</p>
+                      <h5 className="text-[11px] font-black text-slate-700 leading-tight">শিক্ষক তালিকা সিঙ্ক</h5>
+                      <p className="text-[9px] text-gray-400 mt-0.5 font-sans">Teachers Sheet</p>
                     </div>
                   </button>
 
                   {/* Sync attendance */}
                   <button
                     type="button"
-                    onClick={exportAttendanceToSheet}
-                    disabled={sheetSyncStatus === 'loading'}
-                    className="cursor-pointer bg-slate-50 hover:bg-slate-100/80 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
+                    onClick={() => syncWithGoogleScript('attendance')}
+                    disabled={scriptSyncStatus === 'loading'}
+                    className="cursor-pointer bg-slate-50 hover:bg-purple-50/30 hover:border-purple-200/50 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between w-full">
                       <span className="p-1.5 bg-amber-50 text-amber-600 rounded-lg"><RefreshCw size={14} /></span>
-                      <span className="text-[9px] font-sans text-gray-400">Total: {attendanceRecords.length}</span>
+                      <span className="text-[9px] font-sans text-gray-400">Records: {attendanceRecords.length}</span>
                     </div>
                     <div>
-                      <h5 className="text-[11px] font-bold text-slate-700 leading-tight">হাজিরা রেকর্ড সিঙ্ক</h5>
-                      <p className="text-[9px] text-gray-400 mt-0.5">Attendance Sheet</p>
+                      <h5 className="text-[11px] font-black text-slate-700 leading-tight">হাজিরা রেকর্ড সিঙ্ক</h5>
+                      <p className="text-[9px] text-gray-400 mt-0.5 font-sans">Attendance Sheet</p>
                     </div>
                   </button>
 
                   {/* Sync finances */}
                   <button
                     type="button"
-                    onClick={exportFinancesToSheet}
-                    disabled={sheetSyncStatus === 'loading'}
-                    className="cursor-pointer bg-slate-50 hover:bg-slate-100/80 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
+                    onClick={() => syncWithGoogleScript('finances')}
+                    disabled={scriptSyncStatus === 'loading'}
+                    className="cursor-pointer bg-slate-50 hover:bg-purple-50/30 hover:border-purple-200/50 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
                   >
                     <div className="flex items-center justify-between w-full">
                       <span className="p-1.5 bg-purple-50 text-purple-600 rounded-lg"><CreditCard size={14} /></span>
-                      <span className="text-[9px] font-sans text-gray-400">All Financials</span>
+                      <span className="text-[9px] font-sans text-gray-400">Fees & Salaries</span>
                     </div>
                     <div>
-                      <h5 className="text-[11px] font-bold text-slate-700 leading-tight">আর্থিক হিসাব সিঙ্ক</h5>
-                      <p className="text-[9px] text-gray-400 mt-0.5">Fees & Salaries</p>
+                      <h5 className="text-[11px] font-black text-slate-700 leading-tight">আর্থিক হিসাব সিঙ্ক</h5>
+                      <p className="text-[9px] text-gray-400 mt-0.5 font-sans">Finances Sheet</p>
                     </div>
                   </button>
                 </div>
@@ -914,80 +1094,285 @@ export default function Settings({
             </div>
 
             {/* Sync status logging */}
-            {sheetSyncStatus !== 'idle' && (
+            {scriptSyncStatus !== 'idle' && (
               <div 
-                className={`p-3 rounded-xl border flex items-start gap-2.5 text-xs leading-relaxed font-sans ${
-                  sheetSyncStatus === 'success' ? 'bg-emerald-50 border-emerald-100 text-emerald-900' :
-                  sheetSyncStatus === 'loading' ? 'bg-blue-50 border-blue-100 text-blue-900' :
+                className={`p-3 rounded-2xl border flex items-start gap-2.5 text-xs leading-relaxed font-sans ${
+                  scriptSyncStatus === 'success' ? 'bg-emerald-50 border-emerald-100 text-emerald-900' :
+                  scriptSyncStatus === 'loading' ? 'bg-purple-50 border-purple-100 text-purple-900' :
                   'bg-rose-50 border-rose-100 text-rose-900'
                 }`}
-                id="google-sync-status-indicator"
+                id="webhook-sync-status-indicator"
               >
-                {sheetSyncStatus === 'success' ? (
+                {scriptSyncStatus === 'success' ? (
                   <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
-                ) : sheetSyncStatus === 'loading' ? (
-                  <RefreshCw size={16} className="text-blue-600 animate-spin shrink-0 mt-0.5" />
+                ) : scriptSyncStatus === 'loading' ? (
+                  <RefreshCw size={16} className="text-purple-600 animate-spin shrink-0 mt-0.5" />
                 ) : (
                   <AlertTriangle size={16} className="text-rose-600 shrink-0 mt-0.5" />
                 )}
-                <p className="text-[11px]">{sheetSyncMsg}</p>
+                <p className="text-[11px]">{scriptSyncMsg}</p>
               </div>
             )}
-
-            {/* Direct Import module */}
-            {spreadsheetId && (
-              <div className="border-t border-gray-100 pt-4 space-y-3.5" id="google-sheets-import-module">
-                <span className="text-[10px] font-extrabold text-slate-500 block tracking-wider uppercase flex items-center gap-1.5">
-                  <ArrowRightLeft size={12} className="text-emerald-600" />
-                  <span>গুগল স্প্রেডশীট থেকে ইম্পোর্ট (Import Students)</span>
-                </span>
-
-                <p className="text-[11px] text-gray-400 leading-normal font-sans">
-                  নির্ধারিত ট্যাবের ১ম সারিটিকে কলাম হেডার (ID, নাম (বাংলা), শ্রেণি, রোল, মোবাইল) ধরে নিচে দেওয়া ট্যাব থেকে শিক্ষার্থী ডাটা লোড করুন:
+          </div>
+        ) : (
+          /* Google Sheets Direct Integration (OAuth) Section */
+          gNeedsAuth ? (
+            /* Google Authentication request card */
+            <div className="bg-white border border-gray-100 rounded-3xl p-6 shadow-xs text-center space-y-5" id="google-sheets-auth-card">
+              <div className="mx-auto w-14 h-14 bg-emerald-50 rounded-full flex items-center justify-center text-emerald-600">
+                <FileSpreadsheet size={28} />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-extrabold text-gray-800">গুগল স্প্রেডশীট (Google Sheet) সরাসরি ইন্টিগ্রেশন</h3>
+                <p className="text-xs text-gray-400 max-w-sm mx-auto leading-relaxed">
+                  আপনার স্কুলের সমস্ত শিক্ষার্থী, শিক্ষক, আর্থিক লেনদেন এবং হাজিরা ডায়েরি সরাসরি আপনার গুগল ড্রাইভে সিঙ্ক করুন এবং গুগল শিট থেকে সরাসরি শিক্ষার্থী ইমপোর্ট করুন।
                 </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                disabled={gIsLoggingIn}
+                className="cursor-pointer mx-auto flex items-center justify-center gap-3 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-bold text-xs py-3 px-6 rounded-xl shadow-xs transition"
+                id="google-login-btn"
+              >
+                <svg className="w-4 h-4" viewBox="0 0 24 24">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v3.92h6.61c-.29 1.53-1.15 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.65-5.17 3.65-8.58z"/>
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.11 0-5.74-2.11-6.68-4.96H1.21v3.15C3.18 21.88 7.31 24 12 24z"/>
+                  <path fill="#FBBC05" d="M5.32 14.24A7.16 7.16 0 0 1 4.9 12c0-.79.13-1.57.42-2.24V6.61H1.21A11.94 11.94 0 0 0 0 12c0 1.92.45 3.74 1.21 5.39l4.11-3.15z"/>
+                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.18 2.12 1.21 5.39l4.11 3.15c.94-2.85 3.57-4.96 6.68-4.96z"/>
+                </svg>
+                <span>{gIsLoggingIn ? 'লগইন হচ্ছে...' : 'গুগল অ্যাকাউন্ট দিয়ে সাইন-ইন করুন'}</span>
+              </button>
+            </div>
+          ) : (
+            /* Logged-in controller panel */
+            <div className="bg-white border border-gray-100 rounded-3xl p-6 shadow-xs space-y-5" id="google-sheets-dashboard-card">
+              
+              {/* User profile header */}
+              <div className="flex items-center justify-between pb-3 border-b border-gray-50" id="google-user-profile">
+                <div className="flex items-center gap-3">
+                  {gUser?.photoURL ? (
+                    <img 
+                      src={gUser.photoURL} 
+                      alt="Profile" 
+                      className="w-10 h-10 rounded-full border border-gray-100" 
+                      referrerPolicy="no-referrer" 
+                    />
+                  ) : (
+                    <span className="w-10 h-10 bg-emerald-100 text-emerald-800 rounded-full flex items-center justify-center font-bold text-xs uppercase font-sans">
+                      {gUser?.displayName?.slice(0, 2) || 'GU'}
+                    </span>
+                  )}
+                  <div>
+                    <h4 className="text-xs font-extrabold text-gray-800 leading-none">{gUser?.displayName || 'গুগল ইউজার'}</h4>
+                    <p className="text-[10px] text-gray-400 font-sans mt-1">{gUser?.email}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGoogleLogout}
+                  className="cursor-pointer text-[10px] font-bold text-rose-500 hover:text-rose-600 bg-rose-50 hover:bg-rose-100/70 py-1.5 px-3 rounded-lg flex items-center gap-1 transition"
+                >
+                  <LogOut size={12} />
+                  <span>সাইন আউট</span>
+                </button>
+              </div>
+
+              {/* Spreadsheet config */}
+              <div className="space-y-3" id="google-sheets-spreadsheet-config">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-extrabold text-slate-500 block">সংযুক্ত গুগল স্প্রেডশীট আইডি (Spreadsheet ID)</label>
+                  {spreadsheetUrl && (
+                    <a
+                      href={spreadsheetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] font-bold text-emerald-600 hover:underline flex items-center gap-0.5"
+                    >
+                      <Link2 size={10} />
+                      <span>স্প্রেডশীট ফাইল খুলুন</span>
+                    </a>
+                  )}
+                </div>
 
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    value={importTabName}
-                    onChange={(e) => setImportTabName(e.target.value)}
-                    placeholder="ট্যাবের নাম লিখুন... (যেমন: Students)"
+                    value={spreadsheetId}
+                    onChange={(e) => handleSaveSpreadsheetId(e.target.value)}
+                    placeholder="গুগল স্প্রেডশীট আইডি দিন বা নতুন তৈরি করুন..."
                     className="flex-1 border border-gray-200 rounded-xl px-3 py-2 text-xs focus:ring-emerald-500 focus:outline-none focus:ring-1 font-sans"
                   />
                   <button
                     type="button"
-                    onClick={handleImportStudents}
-                    disabled={importStatus === 'loading'}
-                    className="cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl flex items-center gap-1.5 transition shrink-0"
+                    onClick={handleCreateSpreadsheet}
+                    disabled={sheetSyncStatus === 'loading'}
+                    className="cursor-pointer bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1.5 transition shrink-0"
+                    title="নতুন স্প্রেডশীট তৈরি করুন"
                   >
-                    <FileDown size={14} />
-                    <span>ইম্পোর্ট করুন</span>
+                    <PlusCircle size={14} className="text-slate-600" />
+                    <span className="hidden sm:inline">নতুন তৈরি</span>
                   </button>
                 </div>
+              </div>
 
-                {importStatus !== 'idle' && (
-                  <div 
-                    className={`p-3 rounded-xl border flex items-start gap-2.5 text-xs leading-relaxed font-sans ${
-                      importStatus === 'success' ? 'bg-emerald-50 border-emerald-100 text-emerald-900' :
-                      importStatus === 'loading' ? 'bg-blue-50 border-blue-100 text-blue-900' :
-                      'bg-rose-50 border-rose-100 text-rose-900'
-                    }`}
-                    id="google-import-status-indicator"
-                  >
-                    {importStatus === 'success' ? (
-                      <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
-                    ) : importStatus === 'loading' ? (
-                      <RefreshCw size={16} className="text-blue-600 animate-spin shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertTriangle size={16} className="text-rose-600 shrink-0 mt-0.5" />
-                    )}
-                    <p className="text-[11px]">{importMsg}</p>
+              {/* Sync control panels */}
+              <div className="space-y-3 pt-1" id="google-sheets-export-controls">
+                <span className="text-[10px] font-extrabold text-slate-500 block tracking-wider uppercase">রপ্তানি ও রিয়েল-টাইম সিঙ্ক সেন্টার</span>
+                
+                {!spreadsheetId ? (
+                  <p className="text-[11px] text-amber-600 bg-amber-50 border border-amber-100 p-3 rounded-xl leading-relaxed">
+                    * রিয়েল-টাইম ব্যাকআপ বা সিঙ্ক চালু করতে গুগল স্প্রেডশীট আইডি যোগ করুন অথবা <strong>"নতুন তৈরি"</strong> বাটনে ক্লিক করুন।
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {/* Sync students */}
+                    <button
+                      type="button"
+                      onClick={exportStudentsToSheet}
+                      disabled={sheetSyncStatus === 'loading'}
+                      className="cursor-pointer bg-slate-50 hover:bg-slate-100/80 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
+                    >
+                      <div className="flex items-center justify-between w-full">
+                        <span className="p-1.5 bg-emerald-50 text-emerald-600 rounded-lg"><UserCheck size={14} /></span>
+                        <span className="text-[9px] font-sans text-gray-400">Total: {students.length}</span>
+                      </div>
+                      <div>
+                        <h5 className="text-[11px] font-bold text-slate-700 leading-tight">শিক্ষার্থী তালিকা সিঙ্ক</h5>
+                        <p className="text-[9px] text-gray-400 mt-0.5">Students Sheet</p>
+                      </div>
+                    </button>
+
+                    {/* Sync teachers */}
+                    <button
+                      type="button"
+                      onClick={exportTeachersToSheet}
+                      disabled={sheetSyncStatus === 'loading'}
+                      className="cursor-pointer bg-slate-50 hover:bg-slate-100/80 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
+                    >
+                      <div className="flex items-center justify-between w-full">
+                        <span className="p-1.5 bg-blue-50 text-blue-600 rounded-lg"><UserX size={14} /></span>
+                        <span className="text-[9px] font-sans text-gray-400">Total: {teachers.length}</span>
+                      </div>
+                      <div>
+                        <h5 className="text-[11px] font-bold text-slate-700 leading-tight">শিক্ষক তালিকা সিঙ্ক</h5>
+                        <p className="text-[9px] text-gray-400 mt-0.5">Teachers Sheet</p>
+                      </div>
+                    </button>
+
+                    {/* Sync attendance */}
+                    <button
+                      type="button"
+                      onClick={exportAttendanceToSheet}
+                      disabled={sheetSyncStatus === 'loading'}
+                      className="cursor-pointer bg-slate-50 hover:bg-slate-100/80 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
+                    >
+                      <div className="flex items-center justify-between w-full">
+                        <span className="p-1.5 bg-amber-50 text-amber-600 rounded-lg"><RefreshCw size={14} /></span>
+                        <span className="text-[9px] font-sans text-gray-400">Total: {attendanceRecords.length}</span>
+                      </div>
+                      <div>
+                        <h5 className="text-[11px] font-bold text-slate-700 leading-tight">হাজিরা রেকর্ড সিঙ্ক</h5>
+                        <p className="text-[9px] text-gray-400 mt-0.5">Attendance Sheet</p>
+                      </div>
+                    </button>
+
+                    {/* Sync finances */}
+                    <button
+                      type="button"
+                      onClick={exportFinancesToSheet}
+                      disabled={sheetSyncStatus === 'loading'}
+                      className="cursor-pointer bg-slate-50 hover:bg-slate-100/80 border border-gray-100 rounded-xl p-3 text-left space-y-1.5 transition flex flex-col justify-between"
+                    >
+                      <div className="flex items-center justify-between w-full">
+                        <span className="p-1.5 bg-purple-50 text-purple-600 rounded-lg"><CreditCard size={14} /></span>
+                        <span className="text-[9px] font-sans text-gray-400">All Financials</span>
+                      </div>
+                      <div>
+                        <h5 className="text-[11px] font-bold text-slate-700 leading-tight">আর্থিক হিসাব সিঙ্ক</h5>
+                        <p className="text-[9px] text-gray-400 mt-0.5">Fees & Salaries</p>
+                      </div>
+                    </button>
                   </div>
                 )}
               </div>
-            )}
 
-          </div>
+              {/* Sync status logging */}
+              {sheetSyncStatus !== 'idle' && (
+                <div 
+                  className={`p-3 rounded-xl border flex items-start gap-2.5 text-xs leading-relaxed font-sans ${
+                    sheetSyncStatus === 'success' ? 'bg-emerald-50 border-emerald-100 text-emerald-900' :
+                    sheetSyncStatus === 'loading' ? 'bg-blue-50 border-blue-100 text-blue-900' :
+                    'bg-rose-50 border-rose-100 text-rose-900'
+                  }`}
+                  id="google-sync-status-indicator"
+                >
+                  {sheetSyncStatus === 'success' ? (
+                    <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+                  ) : sheetSyncStatus === 'loading' ? (
+                    <RefreshCw size={16} className="text-blue-600 animate-spin shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+                  )}
+                  <p className="text-[11px]">{sheetSyncMsg}</p>
+                </div>
+              )}
+
+              {/* Direct Import module */}
+              {spreadsheetId && (
+                <div className="border-t border-gray-100 pt-4 space-y-3.5" id="google-sheets-import-module">
+                  <span className="text-[10px] font-extrabold text-slate-500 block tracking-wider uppercase flex items-center gap-1.5">
+                    <ArrowRightLeft size={12} className="text-emerald-600" />
+                    <span>গুগল স্প্রেডশীট থেকে ইম্পোর্ট (Import Students)</span>
+                  </span>
+
+                  <p className="text-[11px] text-gray-400 leading-normal font-sans">
+                    নির্ধারিত ট্যাবের ১ম সারিটিকে কলাম হেডার (ID, নাম (বাংলা), শ্রেণি, রোল, মোবাইল) ধরে নিচে দেওয়া ট্যাব থেকে শিক্ষার্থী ডাটা লোড করুন:
+                  </p>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={importTabName}
+                      onChange={(e) => setImportTabName(e.target.value)}
+                      placeholder="ট্যাবের নাম লিখুন... (যেমন: Students)"
+                      className="flex-1 border border-gray-200 rounded-xl px-3 py-2 text-xs focus:ring-emerald-500 focus:outline-none focus:ring-1 font-sans"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleImportStudents}
+                      disabled={importStatus === 'loading'}
+                      className="cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl flex items-center gap-1.5 transition shrink-0"
+                    >
+                      <FileDown size={14} />
+                      <span>ইম্পোর্ট করুন</span>
+                    </button>
+                  </div>
+
+                  {importStatus !== 'idle' && (
+                    <div 
+                      className={`p-3 rounded-xl border flex items-start gap-2.5 text-xs leading-relaxed font-sans ${
+                        importStatus === 'success' ? 'bg-emerald-50 border-emerald-100 text-emerald-900' :
+                        importStatus === 'loading' ? 'bg-blue-50 border-blue-100 text-blue-900' :
+                        'bg-rose-50 border-rose-100 text-rose-900'
+                      }`}
+                      id="google-import-status-indicator"
+                    >
+                      {importStatus === 'success' ? (
+                        <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+                      ) : importStatus === 'loading' ? (
+                        <RefreshCw size={16} className="text-blue-600 animate-spin shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertTriangle size={16} className="text-rose-600 shrink-0 mt-0.5" />
+                      )}
+                      <p className="text-[11px]">{importMsg}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            </div>
+          )
         )}
 
       </div>

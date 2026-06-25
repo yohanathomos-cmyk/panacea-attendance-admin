@@ -7,8 +7,17 @@ import { initializeApp, getApp, getApps } from 'firebase/app';
 import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User, signOut } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-export const auth = getAuth(app);
+let app: any = null;
+let auth: any = null;
+
+try {
+  app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+  auth = getAuth(app);
+} catch (e) {
+  console.error('Firebase initialization error (possibly blocked by iframe/sandbox restrictions):', e);
+}
+
+export { auth };
 
 const provider = new GoogleAuthProvider();
 provider.addScope('https://www.googleapis.com/auth/drive.file');
@@ -21,6 +30,10 @@ export const initGoogleAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
+  if (!auth) {
+    if (onAuthFailure) onAuthFailure();
+    return () => {};
+  }
   return onAuthStateChanged(auth, async (user) => {
     if (user) {
       if (cachedAccessToken) {
@@ -36,6 +49,9 @@ export const initGoogleAuth = (
 };
 
 export const googleSignIn = async () => {
+  if (!auth) {
+    throw new Error('গুগল সাইন-ইন সচল নয়। ব্রাউজার সিকিউরিটি পলিসি বা আইফ্রেম ব্লকের কারণে এটি হতে পারে। অনুগ্রহ করে নতুন ট্যাবে অ্যাপটি ওপেন করে চেষ্টা করুন।');
+  }
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
@@ -54,6 +70,7 @@ export const googleSignIn = async () => {
 };
 
 export const googleSignOut = async () => {
+  if (!auth) return;
   await signOut(auth);
   cachedAccessToken = null;
 };

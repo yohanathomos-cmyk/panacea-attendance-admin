@@ -49,41 +49,47 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<string>('');
 
+  // Helper for safe JSON parsing from localStorage to prevent startup crashes
+  const safeParseLocalStorage = <T,>(key: string, fallback: T): T => {
+    try {
+      const local = localStorage.getItem(key);
+      if (local) {
+        return JSON.parse(local) as T;
+      }
+    } catch (e) {
+      console.error(`Error parsing localStorage key "${key}":`, e);
+    }
+    return fallback;
+  };
+
   // Local state instances powered with localStorage persistence trackers
-  const [settings, setSettings] = useState<SchoolSettings>(() => {
-    const local = localStorage.getItem('panacea_settings');
-    return local ? JSON.parse(local) : INITIAL_SETTINGS;
-  });
+  const [settings, setSettings] = useState<SchoolSettings>(() => 
+    safeParseLocalStorage('panacea_settings', INITIAL_SETTINGS)
+  );
 
-  const [students, setStudents] = useState<Student[]>(() => {
-    const local = localStorage.getItem('panacea_students');
-    return local ? JSON.parse(local) : INITIAL_STUDENTS;
-  });
+  const [students, setStudents] = useState<Student[]>(() => 
+    safeParseLocalStorage('panacea_students', INITIAL_STUDENTS)
+  );
 
-  const [teachers, setTeachers] = useState<Teacher[]>(() => {
-    const local = localStorage.getItem('panacea_teachers');
-    return local ? JSON.parse(local) : INITIAL_TEACHERS;
-  });
+  const [teachers, setTeachers] = useState<Teacher[]>(() => 
+    safeParseLocalStorage('panacea_teachers', INITIAL_TEACHERS)
+  );
 
-  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => {
-    const local = localStorage.getItem('panacea_attendance');
-    return local ? JSON.parse(local) : INITIAL_ATTENDANCE;
-  });
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => 
+    safeParseLocalStorage('panacea_attendance', INITIAL_ATTENDANCE)
+  );
 
-  const [smsLogs, setSmsLogs] = useState<SMSLog[]>(() => {
-    const local = localStorage.getItem('panacea_sms');
-    return local ? JSON.parse(local) : INITIAL_SMS_LOGS;
-  });
+  const [smsLogs, setSmsLogs] = useState<SMSLog[]>(() => 
+    safeParseLocalStorage('panacea_sms', INITIAL_SMS_LOGS)
+  );
 
-  const [studentFees, setStudentFees] = useState<StudentFeeRecord[]>(() => {
-    const local = localStorage.getItem('panacea_student_fees');
-    return local ? JSON.parse(local) : INITIAL_STUDENT_FEES;
-  });
+  const [studentFees, setStudentFees] = useState<StudentFeeRecord[]>(() => 
+    safeParseLocalStorage('panacea_student_fees', INITIAL_STUDENT_FEES)
+  );
 
-  const [teacherSalaries, setTeacherSalaries] = useState<TeacherSalaryRecord[]>(() => {
-    const local = localStorage.getItem('panacea_teacher_salaries');
-    return local ? JSON.parse(local) : INITIAL_TEACHER_SALARIES;
-  });
+  const [teacherSalaries, setTeacherSalaries] = useState<TeacherSalaryRecord[]>(() => 
+    safeParseLocalStorage('panacea_teacher_salaries', INITIAL_TEACHER_SALARIES)
+  );
 
   // State synchronization with LocalStorage
   useEffect(() => {
